@@ -34,21 +34,6 @@ const faqs = [
     }
 ];
 
-const cards = document.querySelectorAll(".feature-card");
-
-cards.forEach(card => {
-  card.addEventListener("mousemove", e => {
-    const rect = card.getBoundingClientRect();
-    const x = (e.clientX - rect.left - rect.width / 2) / 12;
-    const y = (e.clientY - rect.top - rect.height / 2) / 12;
-
-    card.style.transform = `translateY(-6px) rotateX(${ -y }deg) rotateY(${ x }deg)`;
-  });
-
-  card.addEventListener("mouseleave", () => {
-    card.style.transform = "translateY(0) rotateX(0) rotateY(0)";
-  });
-});
 // --- Initialize FAQ Section ---
 function initializeFAQ() {
     const faqContainer = document.getElementById('faqContainer');

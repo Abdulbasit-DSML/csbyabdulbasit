@@ -248,55 +248,8 @@ const LIVE_ERRORS = [];
 function liveCheck() {
   LIVE_ERRORS.length = 0;
   _errorLineSet = new Set();
-  const lines = editor.value.split('\n');
-
-  // Track structural balance
-  let ifCount = 0, forCount = 0, whileCount = 0, repeatCount = 0, procCount = 0, funcCount = 0;
-
-  lines.forEach((rawLine, idx) => {
-    const n = idx + 1;
-    const line = rawLine.replace(/\/\/.*/g, '').trim().toUpperCase();
-    if (!line) return;
-
-    if (/^IF\b/.test(line)) ifCount++;
-    if (/^ENDIF$/.test(line)) ifCount--;
-    if (/^FOR\b/.test(line)) forCount++;
-    if (/^NEXT\b/.test(line)) forCount--;
-    if (/^WHILE\b/.test(line)) whileCount++;
-    if (/^ENDWHILE$/.test(line)) whileCount--;
-    if (/^REPEAT$/.test(line)) repeatCount++;
-    if (/^UNTIL\b/.test(line)) repeatCount--;
-    if (/^PROCEDURE\b/.test(line)) procCount++;
-    if (/^ENDPROCEDURE$/.test(line)) procCount--;
-    if (/^FUNCTION\b/.test(line)) funcCount++;
-    if (/^ENDFUNCTION$/.test(line)) funcCount--;
-
-    // Missing THEN after IF condition
-    if (/^IF\b/.test(line) && !/THEN$/.test(line)) {
-      addErr(n, 'IF statement missing THEN keyword', 'Add THEN at the end of the IF condition line');
-    }
-    // Missing DO after WHILE condition
-    if (/^WHILE\b/.test(line) && !/DO$/.test(line)) {
-      addErr(n, 'WHILE statement missing DO keyword', 'Add DO at the end of the WHILE condition');
-    }
-    // DECLARE without colon
-    if (/^DECLARE\b/.test(line) && !line.includes(':')) {
-      addErr(n, 'DECLARE statement missing colon (:)', 'Format: DECLARE Name : DataType');
-    }
-    // OUTPUT without value
-    if (/^OUTPUT$/.test(line)) {
-      addErr(n, 'OUTPUT requires a value or expression', 'e.g. OUTPUT "Hello" or OUTPUT Counter');
-    }
-  });
-
-  // Check unbalanced structures at end
-  if (ifCount !== 0)    addErr(lines.length, `Unbalanced IF/ENDIF (${Math.abs(ifCount)} missing ${ifCount > 0 ? 'ENDIF' : 'IF'})`, 'Check every IF has a matching ENDIF');
-  if (forCount !== 0)   addErr(lines.length, `Unbalanced FOR/NEXT (${Math.abs(forCount)} missing ${forCount > 0 ? 'NEXT' : 'FOR'})`, 'Check every FOR has a matching NEXT');
-  if (whileCount !== 0) addErr(lines.length, `Unbalanced WHILE/ENDWHILE`, 'Check every WHILE has a matching ENDWHILE');
-  if (repeatCount !== 0)addErr(lines.length, `Unbalanced REPEAT/UNTIL`, 'Check every REPEAT has a matching UNTIL');
-  if (procCount !== 0)  addErr(lines.length, `Unbalanced PROCEDURE/ENDPROCEDURE`, 'Check every PROCEDURE has ENDPROCEDURE');
-  if (funcCount !== 0)  addErr(lines.length, `Unbalanced FUNCTION/ENDFUNCTION`, 'Check every FUNCTION has ENDFUNCTION');
-
+  try { if (editor.value.trim()) compile(editor.value); }
+  catch (e) { addErr(e.line || 1, e.message); }
   renderErrors();
   updateLineNumbers();
 }
@@ -862,497 +815,257 @@ function printSep() {
 // ===================================================================
 document.getElementById('btn-run').addEventListener('click', runCode);
 
-function runCode() {
-  // Clear output
-  consoleOutput.innerHTML = '';
-  traceVars = {};
-  VFS_reset();
-
-  // Switch to console tab
-  document.querySelectorAll('.out-tab').forEach(t => t.classList.remove('active'));
-  document.querySelectorAll('.out-content').forEach(c => c.classList.remove('active'));
-  document.querySelector('[data-tab="console"]').classList.add('active');
-  document.getElementById('tab-console').classList.add('active');
-
-  printLine(`▶ Running...`, 'console-warn');
-  printSep();
-
-  const rawCode = editor.value;
-  if (!rawCode.trim()) { printLine('No code to run.', 'console-warn'); return; }
-
-  try {
-    const jsCode = transpile(rawCode);
-    executeJS(jsCode);
-  } catch (e) {
-    printError(`RUNTIME ERROR: ${e.message}`);
-    console.error(e);
+// Pseudocode engine: tokens -> parser -> async JavaScript
+class PErr extends Error { constructor(m, line) { super(m); this.line = line; } }
+function lex(src) {
+  const re = /(\/\/.*)|(\n)|([ \t\r]+)|(["“”][^"“”\n]*["“”])|(['‘’ꞌ][^'‘’ꞌ\n]?['‘’ꞌ])|(\d+(?:\.\d+)?)|([A-Za-z_]\w*)|(<-|←|<>|<=|>=|[=<>+\-–*\/^&()\[\],:])|(.)/g;
+  const out = []; let m, line = 1;
+  while ((m = re.exec(src))) {
+    if (m[2]) line++;
+    else if (m[4] !== undefined) out.push({ t: 'str', v: m[4].slice(1, -1), line });
+    else if (m[5] !== undefined) out.push({ t: 'str', v: m[5].slice(1, -1), line });
+    else if (m[6]) out.push({ t: 'num', v: m[6], line });
+    else if (m[7]) out.push({ t: 'id', v: m[7], line });
+    else if (m[8]) out.push({ t: 'op', v: m[8] === '<-' ? '←' : m[8] === '–' ? '-' : m[8], line });
+    else if (m[9]) throw new PErr(`Unexpected character ${m[9]}`, line);
   }
-
-  printSep();
-  printLine('✔ Execution complete', 'console-warn');
-  updateTrace();
+  out.push({ t: 'end', v: 'end of program', line });
+  return out;
 }
+const RESERVED = new Set('DECLARE CONSTANT INPUT OUTPUT IF THEN ELSE ELSEIF ENDIF CASE OF OTHERWISE ENDCASE FOR TO STEP NEXT WHILE DO ENDWHILE REPEAT UNTIL PROCEDURE ENDPROCEDURE FUNCTION RETURNS RETURN ENDFUNCTION CALL OPENFILE READFILE WRITEFILE CLOSEFILE AND OR NOT TRUE FALSE'.split(' '));
+const BUILTIN = { LENGTH: 1, UCASE: 1, LCASE: 1, SUBSTRING: 3, ROUND: 2, RANDOM: 0, MOD: 2, DIV: 2 };
+const TYPES = ['INTEGER', 'REAL', 'STRING', 'CHAR', 'BOOLEAN'];
 
-// ===================================================================
-// TRANSPILER: Pseudocode → JavaScript
-// ===================================================================
-function transpile(code) {
-  // Pre-process: CASE OF (multi-line block) → if/else chain
-  code = processCaseOf(code);
+function compile(src) {
+  const tk = lex(src); let p = 0;
+  const globals = new Map(), routines = new Map(), calls = [];
+  let locals = null, inFunc = false;
+  const peek = (n = 0) => tk[p + n];
+  const is = (v, n = 0) => peek(n).t !== 'str' && peek(n).v.toUpperCase() === v;
+  const eat = v => is(v) && ++p;
+  const need = (v, hint) => { if (!eat(v)) throw new PErr(`Expected ${v} but found ${peek().v}${hint ? '. ' + hint : ''}`, peek(-1 * (p > 0))?.line || 1); };
+  const name = () => { const t = peek(); if (t.t !== 'id' || RESERVED.has(t.v.toUpperCase())) throw new PErr(`Expected a name but found ${t.v}`, t.line); p++; return t.v; };
+  const use = n => { if (!(locals && locals.has(n)) && !globals.has(n)) globals.set(n, null); return 'v_' + n; };
+  const typeOf = n => (locals && locals.has(n) ? locals.get(n) : globals.get(n)) || '';
 
-  const lines = code.split('\n');
-  const out   = [];
-
-  // Preamble: built-in runtime functions
-  out.push(`
-"use strict";
-const __output = (function(){
-  const fn = (...args) => {
-    const s = args.map(a => a === undefined ? 'undefined' : a === null ? '' : String(a)).join('');
-    __print(s);
-  };
-  return fn;
-})();
-
-function __print(s) { window.__pseudoPrint(s); }
-function __input(prompt) { return window.__pseudoInput(prompt); }
-
-function LENGTH(s){ return String(s).length; }
-function UCASE(s){ return String(s).toUpperCase(); }
-function LCASE(s){ return String(s).toLowerCase(); }
-function SUBSTRING(s, start, len){ return String(s).substr(start-1, len); }
-function ROUND(n, places){ 
-  if(places === undefined) return Math.round(n);
-  const f = Math.pow(10, places);
-  return Math.round(n * f) / f;
-}
-function RANDOM(){ return Math.random(); }
-function MOD(a, b){ return a % b; }
-function DIV(a, b){ return Math.trunc(a / b); }
-
-// File handling (simulated)
-const __vfs = {};
-const __vfsPtr = {};
-function __openfile(name, mode){
-  name = String(name);
-  if(mode === 'WRITE'){ __vfs[name] = []; __vfsPtr[name] = 0; }
-  else if(mode === 'READ'){ __vfsPtr[name] = 0; }
-}
-function __closefile(name){ name = String(name); /* no-op */ }
-function __writefile(name, val){ name=String(name); if(!__vfs[name]) __vfs[name]=[]; __vfs[name].push(val); }
-function __readfile(name){ name=String(name); const p = __vfsPtr[name]||0; __vfsPtr[name]=p+1; return __vfs[name]?__vfs[name][p]:undefined; }
-`);
-
-  lines.forEach((rawLine, idx) => {
-    const lineNum = idx + 1;
-    let line = rawLine.replace(/\/\/.*/g, '').replace(/\r/g, '');
-    const trimmed = line.trim();
-
-    // Track variable names for trace (heuristic)
-    out.push(transpileLine(line, trimmed, lineNum));
-  });
-
-  return out.join('\n');
-}
-
-function transpileLine(line, trimmed, lineNum) {
-  // Skip empty / comment-only
-  if (!trimmed) return '';
-
-  const t = trimmed;
-  const tUP = t.toUpperCase();
-
-  // ── CONSTANT ──
-  if (/^CONSTANT\s+/i.test(t)) {
-    return t.replace(/^CONSTANT\s+(\w+)\s*(?:<-|←|=)\s*(.*)/i, (_, id, val) => {
-      const v = convertValue(val.trim());
-      return `const ${id} = ${v}; window.__trace && window.__trace("${id}", ${id});`;
-    });
-  }
-
-  // ── DECLARE (1D array) ──
-  if (/^DECLARE\s+\w+\s*:\s*ARRAY\s*\[/i.test(t)) {
-    return t.replace(/^DECLARE\s+(\w+)\s*:\s*ARRAY\s*\[(\d+)\s*:\s*(\d+)\s*,\s*(\d+)\s*:\s*(\d+)\s*\]\s+OF\s+\w+/i,
-      (_, id, r1, r2, c1, c2) => {
-        const rows = parseInt(r2) - parseInt(r1) + 1;
-        const cols = parseInt(c2) - parseInt(c1) + 1;
-        const offset_r = parseInt(r1);
-        const offset_c = parseInt(c1);
-        return `var ${id} = Array.from({length:${rows+2}}, ()=>new Array(${cols+2}).fill(0)); var __off_${id}_r = ${offset_r}; var __off_${id}_c = ${offset_c};`;
-      }).replace(/^DECLARE\s+(\w+)\s*:\s*ARRAY\s*\[(\d+)\s*:\s*(\d+)\s*\]\s+OF\s+\w+/i,
-      (_, id, lo, hi) => {
-        const sz = parseInt(hi) - parseInt(lo) + 1;
-        const off = parseInt(lo);
-        return `var ${id} = new Array(${sz + 2}).fill(0); var __off_${id} = ${off};`;
-      });
-  }
-
-  // ── DECLARE (simple) ──
-  if (/^DECLARE\s+/i.test(t)) {
-    return t.replace(/^DECLARE\s+(\w+)\s*:\s*\w+/i, (_, id) => `var ${id} = undefined;`);
-  }
-
-  // ── FUNCTION definition ──
-  if (/^FUNCTION\s+/i.test(t)) {
-    return t.replace(/^FUNCTION\s+(\w+)\s*\((.*?)\)\s+RETURNS\s+\w+/i, (_, name, params) => {
-      const p = cleanParams(params);
-      return `function ${name}(${p}) {`;
-    });
-  }
-
-  // ── ENDFUNCTION ──
-  if (/^ENDFUNCTION$/i.test(t)) return '}';
-
-  // ── PROCEDURE definition ──
-  if (/^PROCEDURE\s+(\w+)\s*\(/i.test(t)) {
-    return t.replace(/^PROCEDURE\s+(\w+)\s*\((.*?)\)/i, (_, name, params) => {
-      const p = cleanParams(params);
-      return `function ${name}(${p}) {`;
-    });
-  }
-  if (/^PROCEDURE\s+(\w+)$/i.test(t)) {
-    return t.replace(/^PROCEDURE\s+(\w+)$/i, (_, name) => `function ${name}() {`);
-  }
-
-  // ── ENDPROCEDURE ──
-  if (/^ENDPROCEDURE$/i.test(t)) return '}';
-
-  // ── RETURN ──
-  if (/^RETURN\b/i.test(t)) {
-    const expr = t.replace(/^RETURN\s*/i, '').trim();
-    return `return ${convertExpression(expr)};`;
-  }
-
-  // ── CALL ──
-  if (/^CALL\s+/i.test(t)) {
-    return t.replace(/^CALL\s+(\w+)\s*\((.*?)\)/i, (_, name, args) => {
-      return `${name}(${convertArgs(args)});`;
-    }).replace(/^CALL\s+(\w+)$/i, (_, name) => `${name}();`);
-  }
-
-  // ── INPUT ──
-  if (/^INPUT\s+/i.test(t)) {
-    const id = t.replace(/^INPUT\s+/i, '').trim();
-    const safeId = convertArrayIndex(id);
-    return `${safeId} = __inputAuto(__input("${id}: ")); window.__trace && window.__trace("${id}", ${safeId});`;
-  }
-
-  // ── OUTPUT ──
-  if (/^OUTPUT\b/i.test(t)) {
-    const rest = t.replace(/^OUTPUT\s*/i, '').trim();
-    if (!rest) return `__output("");`;
-    const parts = splitOutputArgs(rest);
-    const args = parts.map(p => convertExpression(p.trim())).join(', ');
-    return `__output(${args});`;
-  }
-
-  // ── FOR (with STEP) ──
-  if (/^FOR\s+\w+\s*(?:<-|←|=)\s*.+\s+TO\s+.+\s+STEP\s+/i.test(t)) {
-    return t.replace(/^FOR\s+(\w+)\s*(?:<-|←|=)\s*(.*?)\s+TO\s+(.*?)\s+STEP\s+(.*)/i,
-      (_, id, from, to, step) => {
-        const f = convertExpression(from.trim());
-        const toE = convertExpression(to.trim());
-        const stE = convertExpression(step.trim());
-        return `for(let ${id} = ${f}; (${stE}) > 0 ? ${id} <= ${toE} : ${id} >= ${toE}; ${id} += (${stE})) {`;
-      });
-  }
-
-  // ── FOR (plain) ──
-  if (/^FOR\s+\w+\s*(?:<-|←|=)\s*.+\s+TO\s+/i.test(t)) {
-    return t.replace(/^FOR\s+(\w+)\s*(?:<-|←|=)\s*(.*?)\s+TO\s+(.*)/i,
-      (_, id, from, to) => {
-        const f = convertExpression(from.trim());
-        const toE = convertExpression(to.trim());
-        return `for(let ${id} = ${f}; ${id} <= ${toE}; ${id}++) {`;
-      });
-  }
-
-  // ── NEXT ──
-  if (/^NEXT\b/i.test(t)) return '}';
-
-  // ── WHILE ──
-  if (/^WHILE\s+.*\s+DO$/i.test(t)) {
-    return t.replace(/^WHILE\s+(.*)\s+DO$/i, (_, cond) => {
-      return `while(${convertCondition(cond)}) {`;
-    });
-  }
-
-  // ── ENDWHILE ──
-  if (/^ENDWHILE$/i.test(t)) return '}';
-
-  // ── REPEAT ──
-  if (/^REPEAT$/i.test(t)) return 'do {';
-
-  // ── UNTIL ──
-  if (/^UNTIL\s+/i.test(t)) {
-    return t.replace(/^UNTIL\s+(.*)/i, (_, cond) => {
-      return `} while(!(${convertCondition(cond)}));`;
-    });
-  }
-
-  // ── IF ... THEN ──
-  if (/^IF\s+.*\s+THEN$/i.test(t)) {
-    return t.replace(/^IF\s+(.*)\s+THEN$/i, (_, cond) => {
-      return `if(${convertCondition(cond)}) {`;
-    });
-  }
-
-  // ── ELSEIF ... THEN ──
-  if (/^ELSEIF\s+.*\s+THEN$/i.test(t)) {
-    return t.replace(/^ELSEIF\s+(.*)\s+THEN$/i, (_, cond) => {
-      return `} else if(${convertCondition(cond)}) {`;
-    });
-  }
-
-  // ── ELSE ──
-  if (/^ELSE$/i.test(t)) return '} else {';
-
-  // ── ENDIF ──
-  if (/^ENDIF$/i.test(t)) return '}';
-
-  // ── File Handling ──
-  if (/^OPENFILE\s+/i.test(t)) {
-    return t.replace(/^OPENFILE\s+(.*?)\s+FOR\s+(READ|WRITE)/i, (_, file, mode) => {
-      return `__openfile(${convertExpression(file.trim())}, "${mode.toUpperCase()}");`;
-    });
-  }
-  if (/^CLOSEFILE\s+/i.test(t)) {
-    return t.replace(/^CLOSEFILE\s+(.*)/i, (_, file) => {
-      return `__closefile(${convertExpression(file.trim())});`;
-    });
-  }
-  if (/^WRITEFILE\s+/i.test(t)) {
-    return t.replace(/^WRITEFILE\s+(.*?),\s*(.*)/i, (_, file, val) => {
-      return `__writefile(${convertExpression(file.trim())}, ${convertExpression(val.trim())});`;
-    });
-  }
-  if (/^READFILE\s+/i.test(t)) {
-    return t.replace(/^READFILE\s+(.*?),\s*(.*)/i, (_, file, id) => {
-      return `${id.trim()} = __readfile(${convertExpression(file.trim())}); window.__trace && window.__trace("${id.trim()}", ${id.trim()});`;
-    });
-  }
-
-  // ── ASSIGNMENT (2D array) ──
-  if (/\w+\s*\[\s*[^\]]+\s*,\s*[^\]]+\s*\]\s*(?:<-|←)/.test(t)) {
-    return t.replace(/(\w+)\s*\[\s*([^\]]+)\s*,\s*([^\]]+)\s*\]\s*(?:<-|←)\s*(.*)/,
-      (_, id, r, c, val) => {
-        return `${id}[${convertExpression(r.trim())}][${convertExpression(c.trim())}] = ${convertExpression(val.trim())};`;
-      });
-  }
-
-  // ── ASSIGNMENT (1D array) ──
-  if (/\w+\s*\[\s*[^\]]+\s*\]\s*(?:<-|←)/.test(t)) {
-    return t.replace(/(\w+)\s*\[\s*([^\]]+)\s*\]\s*(?:<-|←)\s*(.*)/,
-      (_, id, idx, val) => {
-        return `${id}[${convertExpression(idx.trim())}] = ${convertExpression(val.trim())}; window.__trace && window.__trace("${id}[${idx.trim()}]", ${id}[${convertExpression(idx.trim())}]);`;
-      });
-  }
-
-  // ── ASSIGNMENT (simple) ──
-  if (/^[A-Za-z]\w*\s*(?:<-|←)/.test(t)) {
-    return t.replace(/^([A-Za-z]\w*)\s*(?:<-|←)\s*(.*)/, (_, id, val) => {
-      return `${id} = ${convertExpression(val.trim())}; window.__trace && window.__trace("${id}", ${id});`;
-    });
-  }
-
-  // Fallback: skip unknown lines (may be comments already stripped)
-  return `// ${t}`;
-}
-
-// ─── CASE OF → if/else chain ────────────────────────────────────────
-function processCaseOf(code) {
-  const lines = code.split('\n');
-  const out = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.replace(/\/\/.*/g, '').trim();
-    const m = trimmed.match(/^CASE\s+OF\s+(\w+)/i);
-    if (m) {
-      const varName = m[1];
-      const indent = line.match(/^(\s*)/)[1];
-      i++;
-      const branches = [];
-      let otherwiseStmt = null;
-
-      while (i < lines.length) {
-        const bl = lines[i].replace(/\/\/.*/g, '').trim();
-        if (/^ENDCASE$/i.test(bl)) { i++; break; }
-        const otherwiseM = bl.match(/^OTHERWISE\s+(.*)/i);
-        if (otherwiseM) { otherwiseStmt = otherwiseM[1]; i++; continue; }
-        const branchM = bl.match(/^'([^']+)'\s*:\s*(.*)/);
-        const branchMNum = bl.match(/^(\d+(?:\.\d+)?)\s*:\s*(.*)/);
-        const branchMStr = bl.match(/^"([^"]+)"\s*:\s*(.*)/);
-        if (branchM) { branches.push({ val: `'${branchM[1]}'`, stmt: branchM[2] }); }
-        else if (branchMNum) { branches.push({ val: branchMNum[1], stmt: branchMNum[2] }); }
-        else if (branchMStr) { branches.push({ val: `"${branchMStr[1]}"`, stmt: branchMStr[2] }); }
-        i++;
-      }
-
-      branches.forEach((b, bi) => {
-        const kw = bi === 0 ? 'IF' : 'ELSEIF';
-        out.push(`${indent}${kw} ${varName} = ${b.val} THEN`);
-        out.push(`${indent}  ${b.stmt}`);
-      });
-      if (otherwiseStmt) {
-        out.push(`${indent}  ELSE`);
-        out.push(`${indent}  ${otherwiseStmt}`);
-      }
-      if (branches.length > 0) out.push(`${indent}ENDIF`);
-    } else {
-      out.push(line);
-      i++;
+  const LEVELS = [['OR'], ['AND'], ['=', '<>', '<', '>', '<=', '>='], ['+', '-', '&'], ['*', '/'], ['^']];
+  const JS = { OR: '||', AND: '&&', '=': '===', '<>': '!==', '^': '**' };
+  function expr(l = 0) {
+    if (l === 2 && eat('NOT')) return `(!${expr(2)})`;
+    if (l === LEVELS.length) return unary();
+    let a = expr(l + 1);
+    for (;;) {
+      const op = LEVELS[l].find(o => is(o)); if (!op) return a;
+      const line = peek().line; p++;
+      const b = expr(l + 1);
+      a = op === '/' ? `$.divide(${a},${b},${line})` : op === '&' ? `($.str(${a})+$.str(${b}))` : `(${a} ${JS[op] || op} ${b})`;
     }
   }
-  return out.join('\n');
-}
-
-// ─── EXPRESSION CONVERSION ─────────────────────────────────────────
-function convertExpression(expr) {
-  if (!expr) return '""';
-  return expr
-    // 2D array access
-    .replace(/(\w+)\[([^\],]+),([^\]]+)\]/g, (_, id, r, c) => `${id}[${convertExpression(r.trim())}][${convertExpression(c.trim())}]`)
-    // Boolean literals
-    .replace(/\bTRUE\b/g, 'true')
-    .replace(/\bFALSE\b/g, 'false')
-    // String literals — protect
-    // Power
-    .replace(/\^/g, '**')
-    // Not equal
-    .replace(/<>/g, '!==')
-    // Comparison ops (safe, avoid double-replace)
-    .replace(/([^<>!])=(?!=)/g, '$1===')
-    .replace(/!===/g, '!==')  // fix triple
-    // Boolean ops
-    .replace(/\bAND\b/g, '&&')
-    .replace(/\bOR\b/g,  '||')
-    .replace(/\bNOT\b/g, '!')
-    // MOD/DIV as function calls (syntax: MOD(a,b) DIV(a,b)) already JS functions
-    // String concatenation: & → + in pseudocode (non-standard but sometimes used)
-    .replace(/(?<![=!<>])&(?!=)/g, '+');
-}
-
-function convertCondition(cond) {
-  return convertExpression(cond);
-}
-
-function convertValue(val) {
-  return convertExpression(val);
-}
-
-function convertArgs(args) {
-  if (!args || !args.trim()) return '';
-  return args.split(',').map(a => convertExpression(a.trim())).join(', ');
-}
-
-function splitOutputArgs(str) {
-  // Split on commas not inside quotes
-  const parts = [];
-  let depth = 0, cur = '', inStr = false, strCh = '';
-  for (const ch of str) {
-    if (!inStr && (ch === '"' || ch === "'")) { inStr = true; strCh = ch; cur += ch; }
-    else if (inStr && ch === strCh) { inStr = false; cur += ch; }
-    else if (!inStr && ch === '(') { depth++; cur += ch; }
-    else if (!inStr && ch === ')') { depth--; cur += ch; }
-    else if (!inStr && ch === ',' && depth === 0) { parts.push(cur); cur = ''; }
-    else { cur += ch; }
+  function unary() {
+    if (eat('-')) return `(-(${unary()}))`;
+    const t = peek();
+    if (t.t === 'num') { p++; return String(Number(t.v)); }
+    if (t.t === 'str') { p++; return JSON.stringify(t.v); }
+    if (eat('(')) { const e = expr(); need(')'); return `(${e})`; }
+    if (eat('TRUE')) return 'true';
+    if (eat('FALSE')) return 'false';
+    const up = t.v.toUpperCase();
+    if (t.t === 'id' && up in BUILTIN) {
+      p++; const a = args();
+      if (a.length !== BUILTIN[up]) throw new PErr(`${up} needs ${BUILTIN[up]} value(s)`, t.line);
+      return `$.${up}(${[...a, t.line]})`;
+    }
+    const n = name();
+    if (is('(')) { calls.push([n, t.line, 'FUNCTION']); return `(await f_${n}(${args()}))`; }
+    if (eat('[')) return `$.get(${use(n)},${index()},"${n}",${t.line})`;
+    return `$.val(${use(n)},"${n}",${t.line})`;
   }
-  if (cur) parts.push(cur);
-  return parts;
-}
-
-function cleanParams(params) {
-  if (!params || !params.trim()) return '';
-  return params.split(',').map(p => {
-    const m = p.trim().match(/^(\w+)\s*:/);
-    return m ? m[1] : p.trim();
-  }).join(', ');
-}
-
-function convertArrayIndex(id) {
-  // Handle array[x] access in INPUT
-  if (/\[/.test(id)) {
-    return id.replace(/(\w+)\[([^\]]+)\]/g, (_, name, idx) => `${name}[${convertExpression(idx)}]`);
+  function args() { const a = []; if (eat('(')) { if (!eat(')')) { do a.push(expr()); while (eat(',')); need(')'); } } return a; }
+  function index() { const i = [expr()]; if (eat(',')) i.push(expr()); need(']'); return `[${i}]`; }
+  // where a value is stored
+  function target() {
+    const line = peek().line, n = name();
+    if (eat('[')) { const i = index(); return { n, line, type: typeOf(n), set: v => `$.set(${use(n)},${i},${v},"${n}",${line});` }; }
+    use(n);
+    return { n, line, type: typeOf(n), set: v => `v_${n}=$.check("${typeOf(n)}",${v},"${n}",${line});$.trace("${n}",v_${n},${line});` };
   }
-  return id;
+  function block(...stop) {
+    let out = '';
+    while (!stop.some(s => is(s))) {
+      if (peek().t === 'end') throw new PErr(`Missing ${stop.join(' or ')}`, peek().line);
+      out += statement() + '\n';
+    }
+    return out;
+  }
+  const literal = () => { const neg = eat('-') ? '-' : ''; const t = peek(); if (t.t === 'num') { p++; return neg + Number(t.v); } if (t.t === 'str') { p++; return JSON.stringify(t.v); } if (eat('TRUE')) return 'true'; if (eat('FALSE')) return 'false'; throw new PErr(`Expected a fixed value but found ${t.v}`, t.line); };
+  function statement() {
+    const line = peek().line, tick = `await $.tick(${line});`;
+    if (eat('DECLARE')) {
+      const names = [name()]; while (eat(',')) names.push(name());
+      need(':', 'Write DECLARE Name : TYPE');
+      let bounds = null;
+      if (eat('ARRAY')) {
+        need('['); bounds = [];
+        do { const lo = expr(); need(':'); bounds.push(`[${lo},${expr()}]`); } while (eat(','));
+        need(']'); need('OF');
+      }
+      const type = peek().v.toUpperCase();
+      if (!TYPES.includes(type)) throw new PErr(`Unknown data type ${peek().v}`, line);
+      p++;
+      return names.map(n => { (locals || globals).set(n, bounds ? '' : type); return bounds ? `v_${n}=$.array("${type}",[${bounds}],${line});` : ''; }).join('');
+    }
+    if (eat('CONSTANT')) { const n = name(); if (!eat('←') && !eat('=')) need('←'); const v = literal(); (locals || globals).set(n, 'CONSTANT'); return `v_${n}=${v};`; }
+    if (eat('OUTPUT')) { const a = []; do a.push(expr()); while (eat(',')); return `$.output([${a}],${line});`; }
+    if (eat('INPUT')) { const x = target(); return x.set(`await $.input("${x.type}","${x.n}")`); }
+    if (eat('IF')) {
+      const branch = () => { const c = expr(); need('THEN', 'Every IF needs THEN'); let s = `if(${c}){${block('ELSE', 'ELSEIF', 'ENDIF')}}`;
+        if (eat('ELSEIF')) return s + `else{${branch()}}`;
+        if (eat('ELSE')) s += `else{${block('ENDIF')}}`;
+        need('ENDIF'); return s; };
+      return branch();
+    }
+    if (eat('CASE')) {
+      need('OF'); const subject = expr(); let out = `{const c=${subject};`, first = true;
+      while (!eat('ENDCASE')) {
+        if (eat('OTHERWISE')) { eat(':'); const s = statement(); out += first ? s : `else{${s}}`; need('ENDCASE', 'OTHERWISE must be the last case'); break; }
+        const a = literal(); const test = eat('TO') ? `c>=${a}&&c<=${literal()}` : `c===${a}`;
+        need(':');
+        out += `${first ? '' : 'else '}if(${test}){${statement()}}`; first = false;
+      }
+      return out + '}';
+    }
+    if (eat('FOR')) {
+      const x = target(); if (!eat('←') && !eat('=')) need('←');
+      const from = expr(); need('TO'); const to = expr(); const step = eat('STEP') ? expr() : '1';
+      const body = block('NEXT'); need('NEXT');
+      if (peek().t === 'id' && !RESERVED.has(peek().v.toUpperCase()) && peek().line === peek(-1).line) { const n = name(); if (n !== x.n) throw new PErr(`NEXT ${n} does not match FOR ${x.n}`, peek(-1).line); }
+      return `for(let i=$.int(${from},${line}),e=$.int(${to},${line}),s=$.step(${step},${line});s>0?i<=e:i>=e;i+=s){${tick}${x.set('i')}\n${body}}`;
+    }
+    if (eat('WHILE')) { const c = expr(); need('DO', 'Every WHILE needs DO'); const b = block('ENDWHILE'); p++; return `while(${c}){${tick}${b}}`; }
+    if (eat('REPEAT')) { const b = block('UNTIL'); p++; return `do{${tick}${b}}while(!(${expr()}));`; }
+    const isFunc = is('FUNCTION');
+    if (eat('PROCEDURE') || eat('FUNCTION')) {
+      if (locals) throw new PErr('A procedure or function cannot be inside another one', line);
+      const n = name(); routines.set(n, isFunc ? 'FUNCTION' : 'PROCEDURE'); locals = new Map(); inFunc = isFunc;
+      const params = [];
+      if (eat('(') && !eat(')')) { do { const a = name(); need(':'); locals.set(a, peek().v.toUpperCase()); p++; params.push('v_' + a); } while (eat(',')); need(')'); }
+      if (isFunc) { need('RETURNS'); p++; }
+      const end = isFunc ? 'ENDFUNCTION' : 'ENDPROCEDURE';
+      const body = block(end); p++;
+      const own = [...locals.keys()].map(k => 'v_' + k).filter(k => !params.includes(k));
+      locals = null;
+      return `async function f_${n}(${params}){$.enter(${line});${own.length ? `let ${own};` : ''}try{${body}${isFunc ? `$.fail("${n} did not RETURN a value",${line});` : ''}}finally{$.leave()}}`;
+    }
+    if (eat('RETURN')) { if (!inFunc || !locals) throw new PErr('RETURN can only be used inside a FUNCTION', line); return `return ${expr()};`; }
+    if (eat('CALL')) { const n = name(); calls.push([n, line, 'PROCEDURE']); return `await f_${n}(${args()});`; }
+    if (eat('OPENFILE')) { const f = expr(); need('FOR'); const mode = peek().v.toUpperCase(); if (!['READ', 'WRITE'].includes(mode)) throw new PErr('Use FOR READ or FOR WRITE', line); p++; return `$.open(${f},"${mode}",${line});`; }
+    if (eat('CLOSEFILE')) return `$.close(${expr()},${line});`;
+    if (eat('WRITEFILE')) { const f = expr(); need(','); return `$.write(${f},${expr()},${line});`; }
+    if (eat('READFILE')) { const f = expr(); need(','); const x = target(); return x.set(`$.read(${f},${line})`); }
+    const x = target();
+    if (x.type === 'CONSTANT') throw new PErr(`${x.n} is a CONSTANT and cannot be changed`, line);
+    need('←', 'Use ← or <- to assign a value');
+    return x.set(expr());
+  }
+  let main = '';
+  while (peek().t !== 'end') main += statement() + '\n';
+  for (const [n, line, kind] of calls) if (routines.get(n) !== kind) throw new PErr(`There is no ${kind} called ${n}`, line);
+  return (globals.size ? `let ${[...globals.keys()].map(k => 'v_' + k)};\n` : '') + main;
 }
 
-// ─── SAFE INPUT ─────────────────────────────────────────────────────
-function VFS_reset() { Object.keys(VFS).forEach(k => delete VFS[k]); }
-
-// ===================================================================
-// RUNTIME EXECUTION
-// ===================================================================
-function executeJS(jsCode) {
-  // Wire up IO
-  window.__pseudoPrint = (s) => printLine(s, 'console-line');
-  window.__trace = (name, val) => { traceVars[name] = val; };
-
-  // Input handler via prompt
-  window.__pseudoInput = (prompt) => {
-    const val = window.prompt(prompt || 'Input:');
-    if (val === null) return '';
-    printLine(`← ${val}`, 'console-input-line');
-    return val;
+function makeRuntime(io) {
+  let steps = 0, depth = 0; const files = {};
+  const fail = (m, line) => { throw new PErr(m, line); };
+  const num = (x, line) => typeof x === 'number' ? x : fail(`Expected a number but got ${JSON.stringify(x)}`, line);
+  const int = (x, line) => Number.isInteger(x) ? x : fail(`Expected a whole number but got ${x}`, line);
+  const str = x => typeof x === 'boolean' ? (x ? 'TRUE' : 'FALSE') : typeof x === 'number' ? String(+x.toPrecision(12)) : String(x);
+  const check = (type, v, n, line) => {
+    const ok = { INTEGER: Number.isInteger(v), REAL: typeof v === 'number', STRING: typeof v === 'string', CHAR: typeof v === 'string' && v.length <= 1, BOOLEAN: typeof v === 'boolean' }[type];
+    if (ok === false) fail(`${n} is ${type}, so it cannot store ${JSON.stringify(v)}`, line);
+    return v;
   };
-
-  // Inject auto-type-detect input
-  const preamble = `
-function __inputAuto(v) {
-  if(v === null || v === '') return v;
-  if(!isNaN(v) && v.trim() !== '') {
-    const n = Number(v);
-    return Number.isInteger(n) ? n : n;
-  }
-  if(v === 'TRUE') return true;
-  if(v === 'FALSE') return false;
-  return v;
+  const key = (a, i, n, line) => {
+    if (!a || !a.bounds) fail(`${n} is not an array. DECLARE it first`, line);
+    if (i.length !== a.bounds.length) fail(`${n} needs ${a.bounds.length} index value(s)`, line);
+    i.forEach((x, d) => { const [lo, hi] = a.bounds[d]; if (!Number.isInteger(x) || x < lo || x > hi) fail(`Index ${x} is outside ${n}[${lo}:${hi}]`, line); });
+    return i.join(',');
+  };
+  const file = (f, mode, line) => { const x = files[f]; if (!x || x.mode !== mode) fail(`Open "${f}" FOR ${mode} first`, line); return x; };
+  return {
+    fail, str, check, int,
+    async tick(line) { if (++steps > 100000) fail('Stopped: the loop ran over 100,000 times. Check its condition', line); if (steps % 500 === 0) await io.pause(); },
+    enter(line) { if (++depth > 500) fail('Too many calls inside calls. Check your recursion', line); },
+    leave() { depth--; },
+    val: (v, n, line) => v === undefined ? fail(`${n} has no value yet`, line) : v,
+    step: (s, line) => int(s, line) || fail('STEP cannot be 0', line),
+    array: (type, bounds) => ({ type, bounds, data: new Map() }),
+    get(a, i, n, line) { const k = key(a, i, n, line); return a.data.has(k) ? a.data.get(k) : fail(`${n}[${k}] has no value yet`, line); },
+    set(a, i, v, n, line) { const k = key(a, i, n, line); a.data.set(k, check(a.type, v, n, line)); io.trace(`${n}[${k}]`, v, line); },
+    trace: (n, v, line) => io.trace(n, v, line),
+    output: (parts, line) => io.print(parts.map(str).join(''), line),
+    async input(type, n) {
+      for (;;) {
+        const s = await io.read(n), up = s.trim().toUpperCase(), isNum = up !== '' && !isNaN(up);
+        if (type === 'STRING') return s;
+        if (type === 'CHAR') { if (s.length === 1) return s; }
+        else if (type === 'BOOLEAN') { if (up === 'TRUE' || up === 'FALSE') return up === 'TRUE'; }
+        else if (type === 'INTEGER') { if (isNum && Number.isInteger(+up)) return +up; }
+        else if (type === 'REAL') { if (isNum) return +up; }
+        else return isNum ? +up : s;
+        io.print(`Please enter a value of type ${type}`);
+      }
+    },
+    divide: (a, b, line) => num(b, line) === 0 ? fail('Cannot divide by zero', line) : num(a, line) / b,
+    DIV: (a, b, line) => int(b, line) === 0 ? fail('Cannot divide by zero', line) : Math.trunc(int(a, line) / b),
+    MOD: (a, b, line) => int(b, line) === 0 ? fail('Cannot divide by zero', line) : int(a, line) % b,
+    ROUND: (x, d, line) => Number(Math.round(Number(num(x, line) + 'e' + int(d, line))) + 'e-' + d),
+    RANDOM: () => Math.random(),
+    LENGTH: s => String(s).length,
+    UCASE: s => String(s).toUpperCase(),
+    LCASE: s => String(s).toLowerCase(),
+    SUBSTRING: (s, a, n, line) => (a >= 1 && n >= 0 && a - 1 + n <= String(s).length) ? String(s).substr(a - 1, n) : fail(`SUBSTRING is outside the text "${s}"`, line),
+    open(f, mode) { const old = files[f]; files[f] = { mode, lines: mode === 'WRITE' ? [] : old?.lines || [], pos: 0 }; },
+    close(f, line) { if (!files[f]?.mode) fail(`"${f}" is not open`, line); files[f].mode = null; },
+    write(f, v, line) { file(f, 'WRITE', line).lines.push(v); },
+    read(f, line) { const x = file(f, 'READ', line); return x.pos < x.lines.length ? x.lines[x.pos++] : fail(`No more lines in "${f}"`, line); },
+  };
 }
-`;
-
+const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+const runPseudo = (src, io) => new AsyncFn('$', compile(src))(makeRuntime(io));
+let runId = 0;
+function readFromConsole(label, id) {
+  return new Promise(resolve => {
+    const row = document.createElement('div'), box = document.createElement('input');
+    row.className = 'console-input-line';
+    box.setAttribute('aria-label', `Input ${label}`);
+    box.placeholder = `Type ${label}, then press Enter`;
+    box.style.cssText = 'font:inherit;color:inherit;background:transparent;border:0;border-bottom:2px solid;width:70%';
+    box.onkeydown = e => { if (e.key !== 'Enter' || id !== runId) return; const v = box.value; row.textContent = v; resolve(v); };
+    row.appendChild(box); consoleOutput.appendChild(row); box.focus();
+  });
+}
+async function runCode() {
+  const id = ++runId; // a new run or Clear abandons the old one
+  const stopIfOld = () => { if (id !== runId) throw new PErr('stopped'); };
+  consoleOutput.innerHTML = ''; traceVars = {};
+  document.querySelector('[data-tab="console"]').click();
+  if (!editor.value.trim()) return printLine('No code to run.', 'console-warn');
   try {
-    // eslint-disable-next-line no-new-func
-    const fn = new Function(preamble + jsCode);
-    fn();
+    await runPseudo(editor.value, {
+      print: s => { stopIfOld(); printLine(s, 'console-line'); },
+      trace: (n, v) => { traceVars[n] = v; },
+      read: async n => { updateTrace(); const v = await readFromConsole(n, id); stopIfOld(); return v; },
+      pause: () => new Promise(r => setTimeout(() => { if (id === runId) r(); })),
+    });
+    if (id === runId) printLine('✔ Execution complete', 'console-warn');
   } catch (e) {
-    const friendly = friendlyError(e.message);
-    printError(friendly.msg);
-    if (friendly.hint) printLine('💡 ' + friendly.hint, 'console-warn');
-    throw e;
+    if (id !== runId) return;
+    printError(e.line ? `Line ${e.line}: ${e.message}` : e.message);
   }
+  updateTrace();
 }
+document.getElementById('btn-clear').addEventListener('click', () => { runId++; });
 
-// ===================================================================
-// FRIENDLY ERROR MESSAGES
-// ===================================================================
-function friendlyError(msg) {
-  if (/is not defined/.test(msg)) {
-    const name = msg.match(/(\w+) is not defined/)?.[1] || '';
-    return {
-      msg: `Variable '${name}' is not defined`,
-      hint: `Make sure you declared it first: DECLARE ${name} : INTEGER`
-    };
-  }
-  if (/Cannot read prop/.test(msg) || /null/.test(msg)) {
-    return { msg: 'Tried to use an undefined variable or array element', hint: 'Check array bounds and variable declarations' };
-  }
-  if (/is not a function/.test(msg)) {
-    const name = msg.match(/(\w+) is not a function/)?.[1] || '';
-    return { msg: `'${name}' is not a function`, hint: 'Check function name spelling and that it is defined before use' };
-  }
-  if (/Maximum call stack/.test(msg)) {
-    return { msg: 'Stack overflow — infinite recursion detected', hint: 'Make sure your function/procedure has a valid exit condition' };
-  }
-  if (/Unexpected token/.test(msg)) {
-    return { msg: `Syntax error: ${msg}`, hint: 'Check for missing THEN, DO, or mismatched ENDIF/ENDWHILE/NEXT' };
-  }
-  return { msg: msg, hint: '' };
-}
-
-// ===================================================================
-// TEST QUESTIONS DATA
-// ===================================================================
 const TEST_QUESTIONS = [
   {
     tag: 'Variables',

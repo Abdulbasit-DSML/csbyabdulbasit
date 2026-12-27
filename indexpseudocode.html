@@ -8,58 +8,19 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Space+Grotesk:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="stylepseudocode.css">
-<style>
-          /* ==========================================================================
-           Floating Register Strip - Desktop & Default View
-           ========================================================================== */
-        .sticky-register-strip {
-            position: fixed;
-            right: 0;
-            top: 25%; /* Positions it 25% down from the top of the screen */
-            transform: translateY(-25%);
-            
-            /* Modern Gradient Background going from Left to Right */
-            background: linear-gradient(to right, #2980b2, #e70170);
-            
-            color: #ffffff;
-            padding: 14px 28px; /* Standard wide size for desktops */
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            font-weight: bold;
-            letter-spacing: 1px;
-            text-decoration: none;
-            text-transform: uppercase;
-            font-size: 14px;
-            
-            /* Clean edge on the right, smooth curve on the left stretching out */
-            border-radius: 6px 0 0 6px; 
-            
-            box-shadow: -4px 4px 15px rgba(0, 0, 0, 0.15);
-            z-index: 9999; /* Ensures it stays above all other page elements */
-            transition: all 0.4s ease; /* Smooth transition for hover/opacity changes */
-</style>
 </head>
 <body>
- <!-- Floating Register Now Strip connected to your Google Form -->
-    <a href="https://forms.gle/vdHhHdok6STAop1UA" target="_blank" class="sticky-register-strip">Register Now <br> O/N 26|M/J 27 
-      </a>
+    <a href="https://forms.gle/vdHhHdok6STAop1UA" target="_blank" class="sticky-register-strip">Register Now</a>
 <!-- TOP NAV BAR -->
 <header class="topbar">
   <div class="topbar-left">
-    <div class="logo">
-      <span class="logo-bracket">&lt;</span>
-      <span class="logo-text">CS by Abdulbasit PseudoIDE</span>
-      <span class="logo-bracket">/&gt;</span>
-    </div>
-    <span class="subtitle">IGCSE 0478 · O-Level 2210</span>
-  </div>
-  <div class="topbar-center">
-    <div class="file-tab active">
-      <span class="tab-icon"></span>
-      <span>main.pseudo</span>
-    </div>
+    <a class="logo" href="index.html">
+      <img src="finallogo1.png" alt="" width="40" height="40">
+      <span class="logo-text">CS by Abdulbasit</span>
+    </a>
   </div>
   <div class="topbar-right">
-    <button class="btn btn-secondary" id="btn-theme" title="Toggle Theme">🌙</button>
+    <button class="btn btn-secondary" id="btn-theme" style="display:none" title="Toggle Theme">🌙</button>
     <button class="btn btn-secondary" id="btn-reference" title="Quick Reference">📖 Reference</button>
     <button class="btn btn-secondary" id="btn-tests" title="Test Questions">🧪 Tests</button>
     <button class="btn btn-secondary" id="btn-clear">🗑 Clear</button>
@@ -331,5 +292,7 @@ CLOSEFILE "data.txt"</pre>
 </div>
 
 <script src="compiler.js"></script>
+<script src="dryrun.js"></script>
+    <script src="theme.js"></script>
 </body>
 </html>
