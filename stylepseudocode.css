@@ -973,3 +973,10 @@ body.light-theme .topbar{background:#161d42}
 /* Side register tab */
 .sticky-register-strip{position:fixed;right:0;top:55%;bottom:auto;transform:translateY(-50%);writing-mode:vertical-rl;z-index:99;background:#ffd21f;color:#0f1430;border:2px solid #2449d8;border-right:0;border-radius:10px 0 0 10px;padding:16px 8px;font-weight:800;font-size:1rem;text-decoration:none}
 .sticky-register-strip:hover{background:#2449d8;color:#fff}
+/* Mobile fix: compiler top bar */
+@media (max-width: 768px) {
+  body .topbar, body.light-theme .topbar { height: auto !important; flex-shrink: 0; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px 10px; }
+  .topbar .topbar-right { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; width: 100%; }
+  .topbar .topbar-right .btn { justify-content: center; padding: 7px 4px; font-size: 12px; white-space: nowrap; }
+  .sticky-register-strip { font-size: 12px !important; padding: 10px 4px !important; writing-mode: vertical-rl !important; top: auto !important; bottom: 80px !important; transform: none !important; }
+}
